@@ -31,6 +31,7 @@ public class BreezSparkController : Controller
     private readonly PaymentMethodHandlerDictionary _paymentMethodHandlerDictionary;
     private readonly BTCPayNetworkProvider _btcPayNetworkProvider;
     private readonly BreezSparkService _breezService;
+    private readonly StoreWalletTreasury _storeWalletTreasury;
     private readonly BTCPayWalletProvider _btcWalletProvider;
     private readonly StoreRepository _storeRepository;
     private readonly ILogger<BreezSparkController> _logger;
@@ -39,6 +40,7 @@ public class BreezSparkController : Controller
         PaymentMethodHandlerDictionary paymentMethodHandlerDictionary,
         BTCPayNetworkProvider btcPayNetworkProvider,
         BreezSparkService breezService,
+        StoreWalletTreasury storeWalletTreasury,
         BTCPayWalletProvider btcWalletProvider,
         StoreRepository storeRepository,
         ILogger<BreezSparkController> logger)
@@ -46,6 +48,7 @@ public class BreezSparkController : Controller
         _paymentMethodHandlerDictionary = paymentMethodHandlerDictionary;
         _btcPayNetworkProvider = btcPayNetworkProvider;
         _breezService = breezService;
+        _storeWalletTreasury = storeWalletTreasury;
         _btcWalletProvider = btcWalletProvider;
         _storeRepository = storeRepository;
         _logger = logger;
@@ -528,7 +531,8 @@ public class BreezSparkController : Controller
         var viewModel = new TreasuryViewModel
         {
             StoreId = storeId,
-            Settings = settings
+            Settings = settings,
+            PendingStoreWalletAddress = (await _storeWalletTreasury.GetPending(storeId))?.Destination.Address
         };
 
         // Get current balance for display
@@ -547,7 +551,8 @@ public class BreezSparkController : Controller
 
     [HttpPost("treasury")]
     [Authorize(Policy = Policies.CanModifyStoreSettings, AuthenticationSchemes = AuthenticationSchemes.Cookie)]
-    public async Task<IActionResult> Treasury(string storeId, TreasuryViewModel model)
+    [ValidateAntiForgeryToken]
+    public async Task<IActionResult> Treasury([FromRoute] string storeId, TreasuryViewModel model)
     {
         var client = _breezService.GetClient(storeId);
         if (client is null)
@@ -597,6 +602,11 @@ public class BreezSparkController : Controller
                         ModelState.AddModelError("Settings.Xpub", "Invalid extended public key");
                     }
                 }
+                else if (settings.OnChainAddressType == OnChainAddressType.StoreWallet &&
+                         await _storeWalletTreasury.GetWalletError(storeId) is { } walletError)
+                {
+                    ModelState.AddModelError("Settings.OnChainAddressType", walletError);
+                }
             }
             else if (settings.Mode == TreasuryMode.Lightning)
             {
@@ -610,6 +620,7 @@ public class BreezSparkController : Controller
         if (!ModelState.IsValid)
         {
             model.StoreId = storeId;
+            model.PendingStoreWalletAddress = (await _storeWalletTreasury.GetPending(storeId))?.Destination.Address;
             try
             {
                 var nodeInfo = await client.Sdk.GetInfo(new GetInfoRequest(ensureSynced: false));
@@ -622,7 +633,7 @@ public class BreezSparkController : Controller
             return View(model);
         }
 
-        await _breezService.SetTreasurySettings(storeId, settings);
+        await _breezService.SaveTreasurySettings(storeId, settings);
         TempData[WellKnownTempData.SuccessMessage] = "Treasury settings saved successfully";
         return RedirectToAction(nameof(Treasury), new {storeId});
     }
@@ -652,7 +663,8 @@ public class BreezSparkController : Controller
 
     [HttpPost("treasury/test")]
     [Authorize(Policy = Policies.CanModifyStoreSettings, AuthenticationSchemes = AuthenticationSchemes.Cookie)]
-    public async Task<IActionResult> TreasuryTest(string storeId, long? testAmount)
+    [ValidateAntiForgeryToken]
+    public async Task<IActionResult> TreasuryTest([FromRoute] string storeId, long? testAmount)
     {
         var client = _breezService.GetClient(storeId);
         if (client is null)
@@ -670,6 +682,13 @@ public class BreezSparkController : Controller
         if (!testAmount.HasValue || testAmount.Value <= 0)
         {
             TempData[WellKnownTempData.ErrorMessage] = "Please specify a valid test amount";
+            return RedirectToAction(nameof(Treasury), new {storeId});
+        }
+
+        if (settings.Mode == TreasuryMode.OnChain && settings.OnChainAddressType == OnChainAddressType.StoreWallet &&
+            await _storeWalletTreasury.GetWalletError(storeId) is { } walletError)
+        {
+            TempData[WellKnownTempData.ErrorMessage] = walletError;
             return RedirectToAction(nameof(Treasury), new {storeId});
         }
 
@@ -919,6 +938,7 @@ public class TreasuryViewModel
     public string StoreId { get; set; } = string.Empty;
     public TreasurySettings Settings { get; set; } = new();
     public long CurrentBalanceSats { get; set; }
+    public string? PendingStoreWalletAddress { get; set; }
 }
 
 public class TreasuryHistoryViewModel

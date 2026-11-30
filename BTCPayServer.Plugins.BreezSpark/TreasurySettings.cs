@@ -18,7 +18,8 @@ public enum TreasuryMode
 public enum OnChainAddressType
 {
     SingleAddress,  // Use a fixed Bitcoin address
-    Xpub           // Derive new addresses from an extended public key
+    Xpub,          // Derive new addresses from an extended public key
+    StoreWallet    // Reserve addresses from this store's BTC wallet
 }
 
 /// <summary>
