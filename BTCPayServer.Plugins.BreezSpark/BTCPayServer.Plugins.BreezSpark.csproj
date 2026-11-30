@@ -12,7 +12,6 @@
     <PropertyGroup>
         <Product>BreezSpark Lightning Plugin</Product>
         <Description>Nodeless Lightning payments powered by Breez Nodeless SDK (Spark)</Description>
-        <!-- Keep the plugin at 0.0.8 unless explicitly requested otherwise. -->
         <Version>0.0.8</Version>
         <Author>Aljaz Ceru</Author>
         <Company>Aljaz Ceru</Company>
