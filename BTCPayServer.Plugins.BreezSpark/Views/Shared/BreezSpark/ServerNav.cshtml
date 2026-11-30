@@ -1,0 +1,8 @@
+@using BTCPayServer.Client
+@model BTCPayServer.Components.MainNav.MainNavViewModel
+
+<li class="nav-item nav-item-sub" permission="@Policies.CanModifyServerSettings">
+    <a asp-area="" asp-controller="UIServerBreezSpark" asp-action="Configure"
+       id="menu-item-UIServerBreezSparkController"
+       class="menu-item nav-link @(ViewData.IsPageActive(nameof(UIServerBreezSparkController), null) ? "active" : null)"><span>BreezSpark</span></a>
+</li>

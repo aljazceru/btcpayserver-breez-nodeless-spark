@@ -55,6 +55,7 @@ namespace BTCPayServer.Plugins.BreezSpark
             // Surface BreezSpark navigation inside the store integrations nav, matching the plugin template pattern.
             applicationBuilder.AddUIExtension("store-integrations-nav", "BreezSpark/BreezSparkNav");
 
+            applicationBuilder.AddUIExtension("server-nav", "BreezSpark/ServerNav");
             base.Execute(applicationBuilder);
         }
     }

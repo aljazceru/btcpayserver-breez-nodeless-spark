@@ -56,8 +56,6 @@ public class BreezSparkLightningClient : ILightningClient, IDisposable
     public static async Task<BreezSparkLightningClient> Create(string apiKey, string workingDir, NBitcoin.Network network,
         Mnemonic mnemonic, string paymentKey)
     {
-        apiKey ??= "99010c6f84541bf582899db6728f6098ba98ca95ea569f4c63f2c2c9205ace57";
-
         var config = BreezSdkSparkMethods.DefaultConfig(
             network == NBitcoin.Network.Main ? Network.Mainnet :
             network == NBitcoin.Network.RegTest ? Network.Regtest : Network.Mainnet

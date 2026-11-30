@@ -10,6 +10,7 @@ using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
 using Breez.Sdk.Spark;
+using BTCPayServer.Abstractions.Contracts;
 using BTCPayServer.Configuration;
 using BTCPayServer.Data;
 using BTCPayServer.HostedServices;
@@ -18,6 +19,8 @@ using BTCPayServer.Payments;
 using BTCPayServer.Payments.Lightning;
 using BTCPayServer.Services.Invoices;
 using BTCPayServer.Services.Stores;
+using Microsoft.AspNetCore.DataProtection;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -28,9 +31,12 @@ namespace BTCPayServer.Plugins.BreezSpark;
 public class BreezSparkService:EventHostedServiceBase
 {
     private readonly StoreRepository _storeRepository;
+    private readonly ISettingsRepository _settingsRepository;
+    private readonly IDataProtector _apiKeyProtector;
     private readonly IOptions<DataDirectories> _dataDirectories;
     private readonly IServiceProvider _serviceProvider;
     private readonly IHttpClientFactory _httpClientFactory;
+    private readonly string? _environmentApiKey;
     private PaymentMethodHandlerDictionary _paymentMethodHandlerDictionary => _serviceProvider.GetRequiredService<PaymentMethodHandlerDictionary>();
     private readonly ILogger _logger;
     private Dictionary<string, BreezSparkSettings> _settings = new();
@@ -93,15 +99,21 @@ public class BreezSparkService:EventHostedServiceBase
     public BreezSparkService(
         EventAggregator eventAggregator,
         StoreRepository storeRepository,
+        ISettingsRepository settingsRepository,
+        IDataProtectionProvider dataProtectionProvider,
         IOptions<DataDirectories> dataDirectories,
         IServiceProvider serviceProvider,
         IHttpClientFactory httpClientFactory,
+        IConfiguration configuration,
         ILogger<BreezSparkService> logger) : base(eventAggregator, logger)
     {
         _storeRepository = storeRepository;
+        _settingsRepository = settingsRepository;
+        _apiKeyProtector = dataProtectionProvider.CreateProtector("BTCPayServer.Plugins.BreezSpark.ServerApiKey");
         _dataDirectories = dataDirectories;
         _serviceProvider = serviceProvider;
         _httpClientFactory = httpClientFactory;
+        _environmentApiKey = configuration["BREEZSPARK_APIKEY"]?.Trim();
         _logger = logger;
     }
 
@@ -170,6 +182,16 @@ public class BreezSparkService:EventHostedServiceBase
         return settings;
     }
 
+    public async Task<bool> HasStoredApiKey() =>
+        (await _settingsRepository.GetSettingAsync<BreezSparkServerSettings>())?.ProtectedApiKey is not null;
+
+    public async Task<bool> HasDefaultApiKey() =>
+        !string.IsNullOrEmpty(_environmentApiKey) || await HasStoredApiKey();
+
+    public Task SetStoredApiKey(string? apiKey) =>
+        _settingsRepository.UpdateSetting(new BreezSparkServerSettings(
+            apiKey is null ? null : _apiKeyProtector.Protect(apiKey)));
+
     public async Task<BreezSparkLightningClient?> Handle(string? storeId, BreezSparkSettings? settings)
     {
         if (string.IsNullOrEmpty(storeId))
@@ -187,13 +209,27 @@ public class BreezSparkService:EventHostedServiceBase
         {
             try
             {
+                var apiKey = settings.ApiKey?.Trim();
+                if (string.IsNullOrEmpty(apiKey))
+                {
+                    var serverSettings = await _settingsRepository.GetSettingAsync<BreezSparkServerSettings>();
+                    apiKey = serverSettings?.ProtectedApiKey is { } protectedApiKey
+                        ? _apiKeyProtector.Unprotect(protectedApiKey)
+                        : _environmentApiKey;
+                }
+
+                if (string.IsNullOrEmpty(apiKey))
+                {
+                    throw new InvalidOperationException("A Breez API key is required.");
+                }
+
                 var network = NBitcoin.Network.Main;
                 var dir = GetWorkDir(storeId);
                 Directory.CreateDirectory(dir);
                 settings.PaymentKey ??= Guid.NewGuid().ToString();
 
                 var client = await BreezSparkLightningClient.Create(
-                    settings.ApiKey ?? string.Empty,
+                    apiKey,
                     dir,
                     network,
                     new Mnemonic(settings.Mnemonic),
@@ -1017,3 +1053,5 @@ public class BreezSparkService:EventHostedServiceBase
         await base.StopAsync(cancellationToken);
     }
 }
+
+internal sealed record BreezSparkServerSettings(string? ProtectedApiKey);
