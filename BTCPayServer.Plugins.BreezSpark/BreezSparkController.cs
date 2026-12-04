@@ -457,6 +457,12 @@ public class BreezSparkController : Controller
                     return View(settings);
                 }
 
+                if (string.IsNullOrWhiteSpace(settings.ApiKey) && !await _breezService.HasDefaultApiKey())
+                {
+                    ModelState.AddModelError(nameof(settings.ApiKey), "Enter a Breez API key. No server default is configured.");
+                    return View(settings);
+                }
+
                 // Normalize whitespace: trim and collapse multiple spaces
                 settings.Mnemonic = System.Text.RegularExpressions.Regex.Replace(settings.Mnemonic.Trim(), @"\s+", " ");
 
@@ -843,7 +849,7 @@ public class BreezSparkController : Controller
 
         if (msg.Contains("Invalid certificate", StringComparison.OrdinalIgnoreCase) ||
             msg.Contains("Breez API key", StringComparison.OrdinalIgnoreCase))
-            return "Invalid or expired Breez API key. Check your key or leave blank for the default.";
+            return "Breez rejected the API key. Check the store's key or, if the field is blank, the server's configured default.";
 
         if (msg.Contains("insufficient funds", StringComparison.OrdinalIgnoreCase))
             return "Insufficient funds for this operation.";

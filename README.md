@@ -26,4 +26,6 @@ https://github.com/aljazceru/btcpayserver-breez-nodeless-plugin/releases
 - [BTCPayServer](https://github.com/btcpayserver/btcpayserver-docker)
 - [BreezSDK API key](https://breez.technology/request-api-key/#contact-us-form-sdk)
 
+Set a server-wide default key in **Server Settings → BreezSpark**. A store's own key takes precedence, followed by the saved server key and then the optional `BTCPAY_BREEZSPARK_APIKEY` environment variable. New connections pick up changes immediately; existing ones pick them up when they reconnect or BTCPay Server restarts.
 
+The saved key is encrypted with BTCPay Server's ASP.NET Core Data Protection keys. Back up and restore those keys from the BTCPay Server data directory along with the database.

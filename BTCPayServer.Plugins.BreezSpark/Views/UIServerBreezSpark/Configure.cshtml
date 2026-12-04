@@ -1,0 +1,35 @@
+@using BTCPayServer.Abstractions.Models
+@model bool
+@{
+    Layout = "_Layout";
+    ViewData.SetLayoutModel(new LayoutModel(nameof(UIServerBreezSparkController), "BreezSpark")
+        .SetCategory(WellKnownCategories.Server));
+}
+
+<div class="sticky-header">
+    <h2>@ViewData["Title"]</h2>
+</div>
+<partial name="_StatusMessage" />
+
+<p>@(Model ? "A default Breez API key is saved." : "No default Breez API key is saved.")</p>
+<p class="text-muted">
+    Stores with their own API key keep using it. Existing connections using the default take
+    the updated key when they reconnect or after a BTCPay Server restart.
+</p>
+
+<form method="post" asp-action="Configure">
+    <div asp-validation-summary="ModelOnly" class="text-danger"></div>
+    <div class="form-group">
+        <label for="breez-api-key" class="form-label">New default Breez API key</label>
+        <input id="breez-api-key" name="apiKey" type="password" class="form-control w-100 mw-400px"
+               required autocomplete="new-password" spellcheck="false"/>
+    </div>
+    <button id="page-primary" type="submit" class="btn btn-primary" name="command" value="save">Save</button>
+</form>
+
+@if (Model)
+{
+    <form method="post" asp-action="Configure" class="mt-3">
+        <button type="submit" class="btn btn-outline-danger" name="command" value="remove">Remove saved key</button>
+    </form>
+}
