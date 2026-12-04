@@ -424,9 +424,30 @@ public class BreezSparkController : Controller
     {
         return View(await _breezService.Get(storeId) ?? new BreezSparkSettings());
     }
+
+    [HttpPost("configure/generate-mnemonic")]
+    [Authorize(Policy = Policies.CanModifyStoreSettings, AuthenticationSchemes = AuthenticationSchemes.Cookie)]
+    [ValidateAntiForgeryToken]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    public async Task<IActionResult> GenerateMnemonic([FromRoute] string storeId)
+    {
+        if (HttpContext.GetStoreData() is null)
+        {
+            return NotFound();
+        }
+
+        if (await _breezService.Get(storeId) is not null)
+        {
+            return Conflict();
+        }
+
+        return Json(new { mnemonic = new Mnemonic(Wordlist.English, WordCount.Twelve).ToString() });
+    }
+
     [HttpPost("configure")]
     [Authorize(Policy = Policies.CanModifyStoreSettings, AuthenticationSchemes = AuthenticationSchemes.Cookie)]
-    public async Task<IActionResult> Configure(string storeId, string command, BreezSparkSettings settings)
+    [ValidateAntiForgeryToken]
+    public async Task<IActionResult> Configure([FromRoute] string storeId, string command, BreezSparkSettings settings)
     {
         var store = HttpContext.GetStoreData();
         if (store == null)
@@ -448,6 +469,12 @@ public class BreezSparkController : Controller
 
         if (command == "save")
         {
+            if (await _breezService.Get(storeId) is not null)
+            {
+                TempData[WellKnownTempData.ErrorMessage] = "The wallet is already configured. Clear it before setting a new mnemonic.";
+                return RedirectToAction(nameof(Configure), new {storeId});
+            }
+
             try
             {
                 if (string.IsNullOrEmpty(settings.Mnemonic))
