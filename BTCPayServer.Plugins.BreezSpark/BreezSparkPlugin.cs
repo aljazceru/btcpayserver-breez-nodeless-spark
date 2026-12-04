@@ -7,6 +7,7 @@ using BTCPayServer.Configuration;
 using BTCPayServer.Lightning;
 using BTCPayServer.Payments;
 using BTCPayServer.Services;
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Options;
@@ -26,6 +27,8 @@ namespace BTCPayServer.Plugins.BreezSpark
         {
             applicationBuilder.AddSingleton<BreezSparkService>();
             applicationBuilder.AddSingleton<IHostedService>(provider => provider.GetRequiredService<BreezSparkService>());
+
+            applicationBuilder.Configure<MvcOptions>(options => options.Filters.Add(new BreezSparkPluginResourcesFilter()));
 
             // Register HttpClient for treasury LNURL resolution
             applicationBuilder.AddHttpClient("TreasuryLnurl");
