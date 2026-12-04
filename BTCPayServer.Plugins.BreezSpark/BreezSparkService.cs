@@ -37,6 +37,7 @@ public class BreezSparkService:EventHostedServiceBase
     private Dictionary<string, BreezSparkLightningClient> _clients = new();
 
     // Treasury management
+    private readonly StoreWalletTreasury _storeWalletTreasury;
     private readonly ConcurrentDictionary<string, TreasurySettings> _treasurySettings = new();
     private readonly ConcurrentDictionary<string, TreasuryHistory> _treasuryHistory = new();
     private CancellationTokenSource? _treasuryCts;
@@ -92,6 +93,7 @@ public class BreezSparkService:EventHostedServiceBase
 
     public BreezSparkService(
         EventAggregator eventAggregator,
+        StoreWalletTreasury storeWalletTreasury,
         StoreRepository storeRepository,
         IOptions<DataDirectories> dataDirectories,
         IServiceProvider serviceProvider,
@@ -103,6 +105,7 @@ public class BreezSparkService:EventHostedServiceBase
         _serviceProvider = serviceProvider;
         _httpClientFactory = httpClientFactory;
         _logger = logger;
+        _storeWalletTreasury = storeWalletTreasury;
     }
 
     protected override void SubscribeToEvents()
@@ -300,6 +303,19 @@ public class BreezSparkService:EventHostedServiceBase
         }
     }
 
+    public async Task SaveTreasurySettings(string storeId, TreasurySettings settings)
+    {
+        await _treasurySweepLock.WaitAsync();
+        try
+        {
+            await SetTreasurySettings(storeId, settings);
+        }
+        finally
+        {
+            _treasurySweepLock.Release();
+        }
+    }
+
     public async Task<TreasuryHistory> GetTreasuryHistory(string storeId)
     {
         await tcs.Task;
@@ -348,6 +364,14 @@ public class BreezSparkService:EventHostedServiceBase
 
                 try
                 {
+                    try
+                    {
+                        await _storeWalletTreasury.Reconcile(cancellationToken);
+                    }
+                    catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+                    {
+                        _logger.LogWarning(ex, "Could not load pending BreezSpark store wallet sweeps");
+                    }
                     var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
 
                     // Take a snapshot of settings for thread-safe iteration
@@ -402,6 +426,9 @@ public class BreezSparkService:EventHostedServiceBase
 
     private async Task ProcessTreasurySweep(string storeId, TreasurySettings settings)
     {
+        if (await _storeWalletTreasury.GetPending(storeId) is not null)
+            return;
+
         var client = GetClient(storeId);
         if (client?.Sdk is null)
         {
@@ -410,7 +437,9 @@ public class BreezSparkService:EventHostedServiceBase
         }
 
         // Get current balance
-        var nodeInfo = await client.Sdk.GetInfo(new GetInfoRequest(ensureSynced: false));
+        var toStoreWallet = settings.Mode == TreasuryMode.OnChain &&
+                            settings.OnChainAddressType == OnChainAddressType.StoreWallet;
+        var nodeInfo = await client.Sdk.GetInfo(new GetInfoRequest(ensureSynced: toStoreWallet));
         var currentBalanceSats = (long)nodeInfo.balanceSats;
         var effectiveBalanceSats = GetEffectiveBalanceSats(
             nodeInfo,
@@ -448,7 +477,8 @@ public class BreezSparkService:EventHostedServiceBase
             "Treasury sweep for store {StoreId}: balance={Balance}, reserve={Reserve}, maxSweep={MaxSweep}, min={Min}",
             storeId, effectiveBalanceSats, settings.ReserveAmountSats, maxSweepAmount, settings.MinSweepAmountSats);
 
-        var sweepAmount = await EstimateSweepAmountWithFees(client, settings, maxSweepAmount, storeId);
+        var storeWallet = await ReserveStoreWallet(storeId, settings);
+        var sweepAmount = await EstimateSweepAmountWithFees(client, settings, maxSweepAmount, storeId, storeWallet);
 
         // IMPORTANT: Spark has undocumented limits, especially for on-chain withdrawals.
         // On-chain requires "exiting from the tree" which has much stricter constraints than Lightning.
@@ -510,7 +540,7 @@ public class BreezSparkService:EventHostedServiceBase
                 "Initiating treasury sweep for store {StoreId}: amount={Amount} sats (attempt {Attempt}/{Max})",
                 storeId, sweepAmount, attempt + 1, maxRetries);
 
-            var result = await ExecuteTreasurySweep(storeId, client, settings, sweepAmount, effectiveBalanceSats);
+            var result = await ExecuteTreasurySweep(storeId, client, settings, sweepAmount, effectiveBalanceSats, storeWallet);
 
             if (result.Success)
             {
@@ -551,7 +581,8 @@ public class BreezSparkService:EventHostedServiceBase
         BreezSparkLightningClient client,
         TreasurySettings settings,
         long maxSweepAmount,
-        string storeId)
+        string storeId,
+        StoreWalletDestination? storeWallet)
     {
         _logger.LogInformation(
             "Treasury fee estimation starting for store {StoreId}: maxAmount={MaxAmount}, mode={Mode}",
@@ -563,7 +594,11 @@ public class BreezSparkService:EventHostedServiceBase
 
             if (settings.Mode == TreasuryMode.OnChain)
             {
-                if (settings.OnChainAddressType == OnChainAddressType.Xpub && !string.IsNullOrEmpty(settings.Xpub))
+                if (storeWallet is not null)
+                {
+                    destination = storeWallet.Address;
+                }
+                else if (settings.OnChainAddressType == OnChainAddressType.Xpub && !string.IsNullOrEmpty(settings.Xpub))
                 {
                     destination = TreasuryHelper.DeriveAddressFromXpub(
                         settings.Xpub,
@@ -747,6 +782,41 @@ public class BreezSparkService:EventHostedServiceBase
         long currentBalanceSats,
         long minAmountSats)
     {
+        if (!await _treasurySweepLock.WaitAsync(0))
+            return new SweepResult(false, null, null, 0, "Another treasury operation is in progress.");
+
+        try
+        {
+            if (await _storeWalletTreasury.GetPending(storeId) is not null)
+                return new SweepResult(false, null, null, 0, "A store wallet sweep is awaiting confirmation.");
+
+            if (!ReferenceEquals(settings, await GetTreasurySettings(storeId)))
+                return new SweepResult(false, null, null, 0, "Treasury settings changed. Reload and try again.");
+
+            var storeWallet = await ReserveStoreWallet(storeId, settings);
+            return await ExecuteManualSweep(storeId, client, settings, requestedAmountSats, currentBalanceSats,
+                minAmountSats, storeWallet);
+        }
+        finally
+        {
+            _treasurySweepLock.Release();
+        }
+    }
+
+    private async Task<StoreWalletDestination?> ReserveStoreWallet(string storeId, TreasurySettings settings) =>
+        settings.Mode == TreasuryMode.OnChain && settings.OnChainAddressType == OnChainAddressType.StoreWallet
+            ? await _storeWalletTreasury.Reserve(storeId)
+            : null;
+
+    private async Task<SweepResult> ExecuteManualSweep(
+        string storeId,
+        BreezSparkLightningClient client,
+        TreasurySettings settings,
+        long requestedAmountSats,
+        long currentBalanceSats,
+        long minAmountSats,
+        StoreWalletDestination? storeWallet)
+    {
         // Use aggressive retry logic due to Spark's tree architecture constraints
         // On-chain has much stricter undocumented limits than Lightning
         // Strategy:
@@ -799,7 +869,7 @@ public class BreezSparkService:EventHostedServiceBase
                 "Executing treasury sweep for store {StoreId}: amount={Amount} sats (attempt {Attempt}/{Max})",
                 storeId, sweepAmount, attempt + 1, maxRetries);
 
-            var result = await ExecuteTreasurySweep(storeId, client, settings, sweepAmount, currentBalanceSats);
+            var result = await ExecuteTreasurySweep(storeId, client, settings, sweepAmount, currentBalanceSats, storeWallet);
             lastResult = result;
 
             if (result.Success)
@@ -827,12 +897,13 @@ public class BreezSparkService:EventHostedServiceBase
         return lastResult ?? new SweepResult(false, null, null, 0, $"Exhausted {maxRetries} retries", sweepAmount);
     }
 
-    public async Task<SweepResult> ExecuteTreasurySweep(
+    private async Task<SweepResult> ExecuteTreasurySweep(
         string storeId,
         BreezSparkLightningClient client,
         TreasurySettings settings,
         long amountSats,
-        long currentBalanceSats)
+        long currentBalanceSats,
+        StoreWalletDestination? storeWallet)
     {
         var record = new TreasurySweepRecord
         {
@@ -850,7 +921,11 @@ public class BreezSparkService:EventHostedServiceBase
             if (settings.Mode == TreasuryMode.OnChain)
             {
                 // Determine on-chain destination
-                if (settings.OnChainAddressType == OnChainAddressType.Xpub && !string.IsNullOrEmpty(settings.Xpub))
+                if (storeWallet is not null)
+                {
+                    destination = storeWallet.Address;
+                }
+                else if (settings.OnChainAddressType == OnChainAddressType.Xpub && !string.IsNullOrEmpty(settings.Xpub))
                 {
                     destination = TreasuryHelper.DeriveAddressFromXpub(
                         settings.Xpub,
@@ -881,7 +956,8 @@ public class BreezSparkService:EventHostedServiceBase
                 // Prepare on-chain payment
                 var prepareRequest = new PrepareSendPaymentRequest(
                     paymentRequest: new Breez.Sdk.Spark.PaymentRequest.Input(input: destination),
-                    amount: new BigInteger(amountSats));
+                    amount: new BigInteger(amountSats),
+                    feePolicy: storeWallet is null ? null : FeePolicy.FeesExcluded);
 
                 var prepareResponse = await client.Sdk.PrepareSendPayment(prepareRequest);
 
@@ -898,13 +974,14 @@ public class BreezSparkService:EventHostedServiceBase
                     record.FeeSats = feeSats;
 
                     var options = new SendPaymentOptions.BitcoinAddress(confirmationSpeed);
-                    var sendRequest = new SendPaymentRequest(prepareResponse: prepareResponse, options: options);
-                    var sendResponse = await client.Sdk.SendPayment(sendRequest);
+                    var payment = storeWallet is null
+                        ? (await client.Sdk.SendPayment(new SendPaymentRequest(prepareResponse, options))).payment
+                        : await SendToStoreWallet(storeId, client, storeWallet, prepareResponse, options, amountSats);
 
                     // Update record with success
                     record.Status = TreasurySweepStatus.Completed;
-                    record.PaymentId = sendResponse.payment?.id;
-                    record.PaymentHash = sendResponse.payment?.id;
+                    record.PaymentId = payment?.id;
+                    record.PaymentHash = payment?.id;
                 }
                 else
                 {
@@ -992,7 +1069,45 @@ public class BreezSparkService:EventHostedServiceBase
         }
     }
 
-    public new async Task StopAsync(CancellationToken cancellationToken)
+    private async Task<Payment> SendToStoreWallet(
+        string storeId,
+        BreezSparkLightningClient client,
+        StoreWalletDestination destination,
+        PrepareSendPaymentResponse preparation,
+        SendPaymentOptions options,
+        long amountSats)
+    {
+        var attempt = new PendingStoreWalletSweep(destination, amountSats, Guid.NewGuid().ToString(), DateTimeOffset.UtcNow);
+        if (!await _storeWalletTreasury.TryBegin(storeId, attempt))
+            throw new InvalidOperationException("A store wallet sweep is already awaiting confirmation.");
+
+        Payment? payment;
+        try
+        {
+            payment = (await client.Sdk.SendPayment(new SendPaymentRequest(
+                prepareResponse: preparation, options: options, idempotencyKey: attempt.AttemptId))).payment;
+        }
+        catch (SdkException.InsufficientFunds)
+        {
+            await _storeWalletTreasury.RemovePending(storeId, attempt.AttemptId);
+            throw new InvalidOperationException("Insufficient funds for the store wallet sweep.");
+        }
+        catch (Exception ex)
+        {
+            // The withdrawal may already have been accepted. Never retry a submission of unknown outcome.
+            throw new InvalidOperationException("Sweep submission could not be verified. Further sweeps are paused until the receipt is detected.", ex);
+        }
+
+        if (payment?.status == Breez.Sdk.Spark.PaymentStatus.Failed)
+        {
+            await _storeWalletTreasury.RemovePending(storeId, attempt.AttemptId);
+            throw new InvalidOperationException("Breez rejected the store wallet sweep.");
+        }
+
+        return payment ?? throw new InvalidOperationException("Sweep submission could not be verified. Further sweeps are paused until the receipt is detected.");
+    }
+
+    public override async Task StopAsync(CancellationToken cancellationToken)
     {
         // Cancel and await the treasury loop
         if (_treasuryCts is not null)

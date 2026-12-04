@@ -23,6 +23,13 @@
             <div class="alert alert-info">
                 <strong>Current Balance:</strong> @Model.CurrentBalanceSats.ToString("N0") sats
             </div>
+            @if (Model.PendingStoreWalletAddress is { } pendingAddress)
+            {
+                <div class="alert alert-warning">
+                    Treasury sweeps are paused until BTCPay confirms the previous sweep to <code>@pendingAddress</code>.
+                    Check BreezSpark transactions if the sweep does not arrive.
+                </div>
+            }
 
             <div class="form-group mb-4">
                 <div class="form-check form-switch">
@@ -100,7 +107,11 @@
 
                         <input type="radio" class="btn-check" asp-for="Settings.OnChainAddressType" value="@OnChainAddressType.Xpub" id="typeXpub" />
                         <label class="btn btn-outline-secondary" for="typeXpub">Extended Public Key (Xpub)</label>
+
+                        <input type="radio" class="btn-check" asp-for="Settings.OnChainAddressType" value="@OnChainAddressType.StoreWallet" id="typeStoreWallet" />
+                        <label class="btn btn-outline-secondary" for="typeStoreWallet">This Store's BTC Wallet</label>
                     </div>
+                    <span asp-validation-for="Settings.OnChainAddressType" class="text-danger"></span>
                 </div>
 
                 <div id="singleAddressOptions" style="display: @(Model.Settings.OnChainAddressType == OnChainAddressType.SingleAddress ? "block" : "none");">
@@ -160,6 +171,14 @@
                             </div>
                         </div>
                     </div>
+                </div>
+
+                <div id="storeWalletOptions" style="display: @(Model.Settings.OnChainAddressType == OnChainAddressType.StoreWallet ? "block" : "none");">
+                    <p class="text-muted mb-0">
+                        BTCPay reserves a new receiving address from this store's mainnet BTC wallet for each sweep.
+                        The incoming transaction gets a note after it confirms.
+                    </p>
+                </div>
 
                 <div class="form-group mt-3">
                     <label asp-for="Settings.OnchainFeeSpeed" class="form-label">Fee Speed</label>
@@ -170,7 +189,6 @@
                     </select>
                     <span class="text-muted">Transaction confirmation speed preference.</span>
                 </div>
-            </div>
             </div>
 
             <div id="lightningOptions" style="display: @(Model.Settings.Mode == TreasuryMode.Lightning ? "block" : "none");">
@@ -217,8 +235,10 @@
 
         const typeSingleAddress = document.getElementById('typeSingleAddress');
         const typeXpub = document.getElementById('typeXpub');
+        const typeStoreWallet = document.getElementById('typeStoreWallet');
         const singleAddressOptions = document.getElementById('singleAddressOptions');
         const xpubOptions = document.getElementById('xpubOptions');
+        const storeWalletOptions = document.getElementById('storeWalletOptions');
 
         // Address preview elements
         const previewBtn = document.getElementById('previewAddressesBtn');
@@ -241,13 +261,9 @@
         }
 
         function updateAddressTypeVisibility() {
-            if (typeSingleAddress.checked) {
-                singleAddressOptions.style.display = 'block';
-                xpubOptions.style.display = 'none';
-            } else {
-                singleAddressOptions.style.display = 'none';
-                xpubOptions.style.display = 'block';
-            }
+            singleAddressOptions.style.display = typeSingleAddress.checked ? 'block' : 'none';
+            xpubOptions.style.display = typeXpub.checked ? 'block' : 'none';
+            storeWalletOptions.style.display = typeStoreWallet.checked ? 'block' : 'none';
         }
 
         // Preview addresses functionality
@@ -327,5 +343,6 @@
         modeLightning.addEventListener('change', updateModeVisibility);
         typeSingleAddress.addEventListener('change', updateAddressTypeVisibility);
         typeXpub.addEventListener('change', updateAddressTypeVisibility);
+        typeStoreWallet.addEventListener('change', updateAddressTypeVisibility);
     });
 </script>

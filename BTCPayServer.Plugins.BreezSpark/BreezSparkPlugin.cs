@@ -25,6 +25,7 @@ namespace BTCPayServer.Plugins.BreezSpark
         public override void Execute(IServiceCollection applicationBuilder)
         {
             applicationBuilder.AddSingleton<BreezSparkService>();
+            applicationBuilder.AddSingleton<StoreWalletTreasury>();
             applicationBuilder.AddSingleton<IHostedService>(provider => provider.GetRequiredService<BreezSparkService>());
 
             // Register HttpClient for treasury LNURL resolution
